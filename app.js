@@ -2,7 +2,7 @@
 /* GC's Obsn - PMA (cadet observations)
    All data stays on this device (IndexedDB). No network calls except loading the app itself. */
 
-const APP_VERSION = '0.7.6';
+const APP_VERSION = '0.7.7';
 const APP_NAME = "GC's Obsn - PMA";
 const FILE_TAG = 'GCs_Obsn_PMA';
 const CREDIT = 'Developed by Maj Ahmad Mujtaba, AEC (Cptr Sc)';
@@ -829,12 +829,38 @@ function termBanner() {
   return `<div class="warn" style="display:flex;align-items:center;gap:10px"><span style="flex:1">${esc(t.name)} was due to end on ${esc(fmtD(termEnd(t)))}. Start ${esc(seasonOf(nextTermStart(t)).name)}?</span>
     <button class="btn sm" style="flex:none" data-act="openNewTerm">New Term</button></div>`;
 }
-function backupBanner() {
-  if (!S.entries.length) return '';
+const BACKUP_DAYS = 3, BACKUP_RECORDS = 20;
+// records added (or changed in number) since the last backup
+const sinceBackup = () => Math.abs(S.entries.length - (S.settings.lastBackupCount ?? 0));
+const backupDue = () => {
+  if (!S.entries.length) return false;
   const d = daysSince(S.settings.lastBackup);
-  if (d !== null && d < 7) return '';
-  return `<div class="warn" style="display:flex;align-items:center;gap:10px"><span style="flex:1">${d === null ? 'No backup yet.' : `Last backup ${d} days ago.`} Save a backup so your records are safe if the phone is lost or reset.</span>
+  return d === null || d >= BACKUP_DAYS || sinceBackup() >= BACKUP_RECORDS;
+};
+function backupBanner() {
+  if (!backupDue()) return '';
+  const d = daysSince(S.settings.lastBackup), n = sinceBackup();
+  const why = d === null ? 'No backup yet.' : n >= BACKUP_RECORDS ? `${n} new records since the last backup.` : `Last backup ${d} days ago.`;
+  return `<div class="warn" style="display:flex;align-items:center;gap:10px"><span style="flex:1">${why} Save a backup so your records are safe if the phone is lost or Chrome's data is cleared.</span>
     <button class="btn sm" style="flex:none" data-act="backup" data-arg="save">Back Up</button></div>`;
+}
+
+// Whether Chrome has agreed to keep this app's data even when the phone is low on space.
+const STG = { persisted: null, used: null };
+async function checkStorage() {
+  try {
+    if (navigator.storage && navigator.storage.persisted) STG.persisted = await navigator.storage.persisted();
+    if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); STG.used = e.usage; }
+  } catch (e) { /* not supported */ }
+}
+function storageCard() {
+  const kb = STG.used == null ? '' : ` · about ${STG.used > 1048576 ? (STG.used / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(STG.used / 1024)) + ' KB'} used`;
+  if (STG.persisted === true) return `<span style="font-size:14px;font-weight:600;color:#23402F">Storage protected: Yes${kb}</span>
+    <span class="small">Chrome will not remove this app's data automatically, even when the phone is short of space.</span>`;
+  if (STG.persisted === false) return `<span style="font-size:14px;font-weight:600;color:#A1271B">Storage protected: No${kb}</span>
+    <span class="small">Chrome may remove the data if the phone runs very low on space. Installing the app to the home screen usually makes Chrome agree. Keep regular backups.</span>
+    <button class="btn sm" data-act="protectStorage">Ask Chrome to Protect Storage</button>`;
+  return `<span class="small">This browser does not report storage protection. Keep regular backups.</span>`;
 }
 
 function viewSettings() {
@@ -873,11 +899,17 @@ function viewSettings() {
 
     <span class="label">Backup &amp; restore</span>
     <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px">
-      <span style="font-size:14px;font-weight:600;color:${d === null || d >= 7 ? '#A1271B' : '#23402F'}">${lb ? `Last backup: ${esc(fmtWhen(lb))}` : 'No backup yet'}</span>
+      <span style="font-size:14px;font-weight:600;color:${backupDue() ? '#A1271B' : '#23402F'}">${lb ? `Last backup: ${esc(fmtWhen(lb))}` : 'No backup yet'}${lb && sinceBackup() ? ` · ${sinceBackup()} new record${sinceBackup() > 1 ? 's' : ''} since` : ''}</span>
       <button class="btn sm pri" data-act="backup" data-arg="save">Save Backup File</button>
       <button class="btn sm" data-act="backup" data-arg="share" ${canShareFiles() ? '' : 'disabled'}>Share Backup…</button>
       <button class="btn sm" data-act="pickRestore">Restore from Backup…</button>
       <span class="small">The backup is one file (${FILE_TAG}_backup_date.txt) with everything: cadets, classes, records, Comds. Keep a copy somewhere safe, e.g. Google Drive or your email. Restoring replaces all data on this phone.</span>
+    </div>
+
+    <span class="label">Storage on this phone</span>
+    <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px">
+      ${storageCard()}
+      <span class="small" style="color:#A1271B"><b>Important:</b> Chrome → Clear browsing data → “Cookies and site data” deletes this app's records. So does clearing data for ahmad57151.github.io in Site settings, since the parade state app shares that address. To reset an app, use its own Erase button instead.</span>
     </div>
 
     ${installCard()}
@@ -1288,7 +1320,7 @@ const A = {
     closeDialog(true);
   },
   dlgCancel() { closeDialog(false); },
-  nav(k) { U.clsSel = null; U.view = k; U.cadet = null; U.profile = null; U.selObs = null; render(); window.scrollTo(0, 0); },
+  nav(k) { if (k === 'settings') checkStorage().then(() => { if (U.view === 'settings') render(); }); U.clsSel = null; U.view = k; U.cadet = null; U.profile = null; U.selObs = null; render(); window.scrollTo(0, 0); },
   mode(m) { U.mode = m; render(); },
   pl(p) { U.pl = p; render(); },
   openCadet(gc) { U.cadet = +gc; U.selObs = null; U.note = ''; U.showNote = false; pushNav(); render(); window.scrollTo(0, 0); },
@@ -1587,7 +1619,14 @@ const A = {
       if (r === 'blocked') { downloadFile(f); uiAlert(`Sharing is not allowed on this phone, so the backup was saved to Downloads instead:\n${f.name}`, 'Saved to Downloads'); }
       else note = f.name;
     } else downloadFile(f);
-    S.settings.lastBackup = Date.now(); await save(); showToast('Backup saved', note, null); render();
+    S.settings.lastBackup = Date.now(); S.settings.lastBackupCount = S.entries.length; await save(); showToast('Backup saved', note, null); render();
+  },
+  async protectStorage() {
+    let ok = false;
+    try { ok = await navigator.storage.persist(); } catch (e) { /* ignore */ }
+    await checkStorage(); render();
+    if (!ok) uiAlert('Chrome did not agree this time. It usually agrees once the app is installed on the home screen and used regularly. Keep regular backups in the meantime.', 'Not protected yet');
+    else showToast('Storage protected', 'Chrome will keep the data', null);
   },
   pickRestore() { $('#restoreInput').value = ''; $('#restoreInput').click(); },
   pinSetup() { U.lock = { mode: 'set1', pin: '', first: '', msg: '' }; render(); },
@@ -1682,6 +1721,7 @@ window.addEventListener('popstate', goBack);
 function migrate() { // fill fields added in later versions
   S.settings = Object.assign(freshState().settings, S.settings || {});
   if (S.comds) tidyComds();
+  if (S.settings.lastBackup && S.settings.lastBackupCount === undefined) S.settings.lastBackupCount = (S.entries || []).length;
   if (!Array.isArray(S.settings.puns) || !S.settings.puns.length) S.settings.puns = PUN_DEFAULT.map((d) => Object.assign({}, d));
   if (!Array.isArray(S.settings.obs) || !S.settings.obs.length) S.settings.obs = OBS_DEFAULT.slice();
   if (!S.terms || !S.terms.length) S.terms = [{ id: uid(), start: S.settings.termStart }];
@@ -1728,7 +1768,8 @@ document.addEventListener('visibilitychange', () => {
     S = (await DB.get('state')) || freshState();
     migrate();
     if (S.settings.pinHash) U.lock = { mode: 'unlock', pin: '', msg: '' };
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    if (navigator.storage && navigator.storage.persist) { try { await navigator.storage.persist(); } catch (e) { /* ignore */ } }
+    await checkStorage();
   } catch (err) {
     $('#app').innerHTML = `<div class="boot">Storage is not available: ${esc(err.message)}</div>`;
     return;
