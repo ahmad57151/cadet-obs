@@ -2,7 +2,7 @@
 /* GC's Obsn - PMA (cadet observations)
    All data stays on this device (IndexedDB). No network calls except loading the app itself. */
 
-const APP_VERSION = '0.7.8';
+const APP_VERSION = '0.7.9';
 const APP_NAME = "GC's Obsn - PMA";
 const FILE_TAG = 'GCs_Obsn_PMA';
 const CREDIT = 'Developed by Maj Ahmad Mujtaba, AEC (Cptr Sc)';
@@ -108,12 +108,20 @@ const className = (c) => c ? `${c.subject} · ${c.course} · Gp ${c.gp}` : '';
 // A class holds its course + group; if c.pls is set, only those platoons.
 const sameGroup = (c, x) => x.course === c.course && x.gp === c.gp;
 const plLimited = (c) => Array.isArray(c.pls) && c.pls.length > 0;
-const inCls = (c, x) => sameGroup(c, x) && (!plLimited(c) || c.pls.includes(x.pl));
+const inCls = (c, x) => sameGroup(c, x) && (!plLimited(c) || c.pls.includes(x.pl)) && !(c.excl || []).includes(x.gc);
 const groupPls = (c) => [...new Set(Object.values(S.cadets).filter((x) => x.active && sameGroup(c, x)).map((x) => x.pl))].sort();
 const classCadets = (c) => !c ? [] : Object.values(S.cadets)
   .filter((x) => x.active && inCls(c, x))
   .sort((a, b) => a.pl.localeCompare(b.pl) || a.gc - b.gc);
 const termEntries = (gc) => S.entries.filter((e) => e.gc === gc && e.ts >= termTs());
+// repeat counts: within the class being recorded in, with the all-classes figure beside it
+const clsEntries = (gc, cid) => termEntries(gc).filter((e) => e.classId === cid);
+// short class label for reports: subject, plus course/Gp only when two classes share a subject
+function clsShort(id) {
+  const c = S.classes.find((y) => y.id === id); if (!c) return '';
+  const twin = S.classes.some((y) => y.id !== c.id && y.subject.toLowerCase() === c.subject.toLowerCase() && y.termId === c.termId);
+  return twin ? `${c.subject} ${c.course} Gp ${c.gp}` : c.subject;
+}
 const countPill = (n) => n === 0 ? '<span class="pill p-ok">Clear</span>' : `<span class="pill ${n >= 4 ? 'p-red' : 'p-amb'}">${n} obs</span>`;
 const pendingCount = () => S.entries.filter((e) => e.status === 'pending').length;
 // Pl Comds belong to a platoon of a particular course; older entries without a course apply to that platoon in any course.
@@ -259,19 +267,24 @@ function listHtml() {
   if (U.mode === 'batch') {
     return rows.map((x) => {
       const on = U.batchSel.has(x.gc);
-      const n = U.batchObs ? termEntries(x.gc).filter((e) => e.obs === U.batchObs).length : 0;
+      const n = U.batchObs ? clsEntries(x.gc, S.settings.currentClass).filter((e) => e.obs === U.batchObs).length : 0;
+      const na = U.batchObs ? termEntries(x.gc).filter((e) => e.obs === U.batchObs).length : 0;
       return `<button class="crow ${on ? 'sel' : ''}" data-act="batchToggle" data-arg="${x.gc}" aria-pressed="${on}">
         <input type="checkbox" tabindex="-1" ${on ? 'checked' : ''} aria-hidden="true">
         <span class="grow"><span class="nm">${esc(x.name)}${x.tag ? `<span class="tag">${esc(x.tag)}</span>` : ''}</span><span class="sub">GC ${x.gc} · ${esc(x.pl)}</span></span>
-        ${U.batchObs && on ? `<span class="pill ${n >= 2 ? 'p-red' : 'p-grey'}">${ord(n + 1)} time</span>` : ''}</button>`;
+        ${U.batchObs && on ? `<span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px"><span class="pill ${n >= 2 ? 'p-red' : 'p-grey'}">${ord(n + 1)} time</span>${na !== n ? `<span class="small" style="font-size:11px;white-space:nowrap">${ord(na + 1)} overall</span>` : ''}</span>` : ''}</button>`;
     }).join('');
   }
   return rows.map((x) => `<button class="crow" data-act="openCadet" data-arg="${x.gc}">
     <span class="av">${esc(initials(x.name))}</span>
     <span class="grow"><span class="nm">${esc(x.name)}${x.tag ? `<span class="tag">${esc(x.tag)}</span>` : ''}${x.appt ? `<span class="tag" style="background:#EFEDE5;color:#3F3F3A">${esc(x.appt)}</span>` : ''}</span>
-    <span class="sub">GC ${x.gc} · ${esc(x.pl)}</span></span>${countPill(termEntries(x.gc).length)}</button>`).join('');
+    <span class="sub">GC ${x.gc} · ${esc(x.pl)}</span></span>${cntCell(x.gc)}</button>`).join('');
 }
 
+function cntCell(gc) {
+  const n = clsEntries(gc, S.settings.currentClass).length, all = termEntries(gc).length;
+  return `<span style="display:flex;flex-direction:column;align-items:flex-end;gap:2px">${countPill(n)}${all !== n ? `<span class="small" style="font-size:11px;white-space:nowrap">${all} all classes</span>` : ''}</span>`;
+}
 function batchObsHtml() {
   return `<span class="label">1 · Observation</span><div class="chips">${S.settings.obs.map((o, i) =>
     `<button class="chip sm ${U.batchObs === o ? 'on' : ''}" data-act="batchObs" data-arg="${i}">${esc(o)}</button>`).join('')}</div>
@@ -289,17 +302,19 @@ function batchFootHtml() {
 
 function viewCadet() {
   const x = S.cadets[U.cadet];
-  const te = termEntries(x.gc);
+  const tAll = termEntries(x.gc), te = tAll.filter((e) => e.classId === S.settings.currentClass);
   const obsHtml = S.settings.obs.map((o, i) => {
-    const n = te.filter((e) => e.obs === o).length, on = U.selObs === o;
-    return `<button class="obs ${on ? 'on' : ''}" data-act="selObs" data-arg="${i}"><b>${esc(o)}</b><span>${n === 0 ? 'Never' : n + '× before'}</span></button>`;
+    const n = te.filter((e) => e.obs === o).length, na = tAll.filter((e) => e.obs === o).length, on = U.selObs === o;
+    return `<button class="obs ${on ? 'on' : ''}" data-act="selObs" data-arg="${i}"><b>${esc(o)}</b><span>${n === 0 ? 'Never' : n + '× before'}${na !== n ? ` · ${na}× all` : ''}</span></button>`;
   }).join('');
   let hint = '';
   if (U.selObs) {
     const prev = te.filter((e) => e.obs === U.selObs).sort((a, b) => b.ts - a.ts);
+    const pa = tAll.filter((e) => e.obs === U.selObs).sort((a, b) => b.ts - a.ts);
+    const ov = pa.length !== prev.length ? ` · <b>${ord(pa.length + 1)} overall</b> (last ${esc(fmtWhen(pa[0].ts))} in ${esc(clsShort(pa[0].classId) || 'another class')})` : '';
     hint = prev.length
-      ? `<div class="hint"><span><b>${ord(prev.length + 1)} time</b> ${esc(U.selObs.toLowerCase())} this term · last: ${esc(punLabel(prev[0].pun))} (${esc(fmtWhen(prev[0].ts))})</span></div>`
-      : `<div class="hint ok"><span><b>1st time</b> this term</span></div>`;
+      ? `<div class="hint"><span><b>${ord(prev.length + 1)} time</b> in this class this term · last: ${esc(punLabel(prev[0].pun))} (${esc(fmtWhen(prev[0].ts))})${ov}</span></div>`
+      : `<div class="hint ${pa.length ? '' : 'ok'}"><span><b>1st time</b> in this class this term${ov}</span></div>`;
   }
   const dis = U.selObs ? '' : 'disabled';
   return `<header class="hdr"><div class="row" style="justify-content:flex-start">
@@ -321,7 +336,12 @@ function viewProfile() {
   const te = termEntries(x.gc);
   const all = S.entries.filter((e) => e.gc === x.gc).sort((a, b) => b.ts - a.ts);
   const hasOld = all.some((e) => e.ts < termTs());
-  const scoped = U.histAll ? all : all.filter((e) => e.ts >= termTs());
+  const scoped0 = U.histAll ? all : all.filter((e) => e.ts >= termTs());
+  const ccnt = {}; scoped0.forEach((e) => { ccnt[e.classId] = (ccnt[e.classId] || 0) + 1; });
+  if (U.histCls && !ccnt[U.histCls]) U.histCls = null;
+  const scoped = scoped0.filter((e) => !U.histCls || e.classId === U.histCls);
+  const clsChips = Object.keys(ccnt).length > 1 ? `<div class="chips" style="flex-wrap:wrap"><button class="chip sm ${U.histCls ? '' : 'on'}" data-act="histCls" data-arg="">All Classes (${scoped0.length})</button>${Object.entries(ccnt).sort((a, b) => b[1] - a[1]).map(([id, n]) =>
+    `<button class="chip sm ${U.histCls === id ? 'on' : ''}" data-act="histCls" data-arg="${esc(id)}">${esc(clsShort(id) || 'Removed class')} (${n})</button>`).join('')}</div>` : '';
   const cnt = {}; scoped.forEach((e) => { cnt[e.obs] = (cnt[e.obs] || 0) + 1; });
   const byType = Object.entries(cnt).sort((a, b) => b[1] - a[1]);
   if (U.histObs && !cnt[U.histObs]) U.histObs = null;
@@ -339,6 +359,7 @@ function viewProfile() {
     <main class="body">
     <div class="grid3 tiles"><div class="t"><b style="color:${te.length >= 4 ? '#A1271B' : '#1C1C1A'}">${te.length}</b><span>This Term</span></div>
     <div class="t"><b>${all.length}</b><span>All Time</span></div><div class="t"><b style="color:${pend ? '#7A4300' : '#1C1C1A'}">${pend}</b><span>Pending</span></div></div>
+    ${clsChips}
     ${all.length ? `<div class="between"><span class="label">By type · tap to filter history</span>
       ${hasOld ? `<span class="chips" style="gap:4px"><button class="chip sm ${U.histAll ? '' : 'on'}" data-act="histScope" data-arg="term">This Term</button><button class="chip sm ${U.histAll ? 'on' : ''}" data-act="histScope" data-arg="all">All Time</button></span>` : ''}</div>
       <div class="card" style="padding:6px;display:flex;flex-direction:column;gap:2px">${byType.length ? byType.map(([o, n]) => filterBar('histObs', o, o, n, max, hf)).join('')
@@ -367,13 +388,13 @@ function histFilterHtml(all) {
 }
 
 function histHtml(e, old) {
-  const n = S.entries.filter((y) => y.gc === e.gc && y.obs === e.obs && y.ts >= termTs() && y.ts <= e.ts).length;
+  const n = S.entries.filter((y) => y.gc === e.gc && y.obs === e.obs && y.classId === e.classId && y.ts >= termTs() && y.ts <= e.ts).length;
   const cls = S.classes.find((c) => c.id === e.classId);
   return `<button class="hist" data-act="editEntry" data-arg="${e.id}" style="${old ? 'opacity:.6' : ''}">
     <span class="between" style="width:100%"><span style="font-size:14px;font-weight:600">${esc(e.obs)}${old ? '' : ` <span style="font-weight:500;color:#5B5B55">· ${ord(n)}</span>`}</span><span class="small">${esc(fmtWhen(e.ts))}</span></span>
     <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="pill p-grey">${esc(punLabel(e.pun))}</span>
     <span class="pill ${e.status === 'pending' ? 'p-amb' : 'p-ok'}">${e.status === 'pending' ? 'Pending' : 'Done'}</span>
-    ${cls ? `<span class="small">${esc(cls.subject)}</span>` : ''}${old ? '<span class="small">previous term</span>' : ''}</span>
+    ${cls ? `<span class="small">${esc(className(cls))}</span>` : ''}${old ? '<span class="small">previous term</span>' : ''}</span>
     ${e.note ? `<span class="small" style="color:#3F3F3A">“${esc(e.note)}”</span>` : ''}</button>`;
 }
 
@@ -407,12 +428,14 @@ function viewClass() {
   const act = Object.values(S.cadets).filter((x) => x.active && inCls(c, x));
   const pls = {}; act.forEach((x) => { pls[x.pl] = (pls[x.pl] || 0) + 1; });
   const gpl = groupPls(c), lim = plLimited(c);
+  const leftOut = (c.excl || []).map((gc) => S.cadets[gc]).filter((x) => x && x.active && sameGroup(c, x));
+  const sharedAny = liveClasses().filter((y) => y.id !== c.id && sameGroup(c, y));
   const shared = S.classes.filter((y) => y.id !== c.id && !y.archived && sameGroup(c, y) && act.some((x) => inCls(y, x)));
   const isCur = c.id === S.settings.currentClass;
   const removed = Object.values(S.cadets).filter((x) => !x.active && inCls(c, x)).length;
   return `<header class="hdr"><div class="row" style="justify-content:flex-start"><button class="back" data-act="back" aria-label="Back">${ICON.back}</button>
     <span class="grow"><span class="kicker">Class</span><span style="font-size:19px;font-weight:700">${esc(className(c))}</span></span></div></header>
-    <main class="body">
+    <main class="body" style="${U.clsSel ? 'padding-bottom:260px' : ''}">
     <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px">
       <b style="font-size:15px">${act.length} cadet${act.length === 1 ? '' : 's'}${Object.keys(pls).length ? ' · ' + Object.entries(pls).sort().map(([k, v]) => `${esc(k)} (${v})`).join(', ') : ''}</b>
       <div class="grid2"><button class="btn pri sm" data-act="pickFile" data-arg="${c.id}">Import List</button><button class="btn sm" data-act="newCadet">Add Cadet</button></div>
@@ -432,11 +455,16 @@ function viewClass() {
         : (act.length ? '<button class="chip sm" style="border:0;color:#A1271B" data-act="clsSelect">Remove Cadets…</button>' : '')}</div>
     <label class="search">${ICON.search}<input id="ccq" type="text" placeholder="GC No, name or Pl" value="${esc(U.cq || '')}"></label>
     <div id="clsList" class="list">${classListRows(c)}</div>
+    ${leftOut.length && !U.clsSel ? `<span class="label">Left out of this class (${leftOut.length})</span><div class="list">${leftOut.map((x) => `<div class="crow" style="min-height:54px;opacity:.8">
+      <span class="grow"><span class="nm">${esc(x.name)}</span><span class="sub">GC ${x.gc} · ${esc(x.pl)} · still in other classes</span></span>
+      <button class="btn sm" data-act="clsRestore" data-arg="${x.gc}">Bring Back</button></div>`).join('')}</div>` : ''}
     ${removed && !U.clsSel ? `<button class="btn sm" data-act="toggleRemoved">${U.showRemoved ? 'Hide' : 'Show'} Removed Cadets (${removed})</button>` : ''}
     ${U.clsSel ? '' : `<button class="btn danger" data-act="delClass" data-arg="${c.id}">Remove Class</button>`}
     </main>
-    ${U.clsSel ? `<div class="foot"><span class="small">Removed cadets disappear from this class. Their records are kept, and importing the list again brings them back.</span>
-      <div class="grid2"><button class="btn" data-act="clsCancel">Cancel</button>
+    ${U.clsSel ? `<div class="foot">${sharedAny.length ? `<span class="small"><b>Leave Out</b> takes them off this class only; they stay in ${esc(sharedAny.map((y) => y.subject).join(', '))}. <b>Remove</b> takes them off every class (relegated / withdrawn). Records are kept either way.</span>`
+        : '<span class="small">Removed cadets disappear from this class. Their records are kept, and importing the list again brings them back.</span>'}
+      <div class="${sharedAny.length ? 'grid3' : 'grid2'}"><button class="btn" data-act="clsCancel">Cancel</button>
+      ${sharedAny.length ? `<button class="btn pri" data-act="clsLeave" ${U.clsSel.size ? '' : 'disabled'}>Leave Out ${U.clsSel.size || ''}</button>` : ''}
       <button class="btn danger" style="background:#A1271B;color:#fff;border-color:#A1271B" data-act="clsRemove" ${U.clsSel.size ? '' : 'disabled'}>Remove ${U.clsSel.size || ''}</button></div></div>` : ''}`;
 }
 
@@ -481,7 +509,7 @@ function repRange() { // [from, to)
 }
 function repEntries() {
   const r = U.rep, [from, to] = repRange();
-  return S.entries.filter((e) => e.ts >= from && e.ts < to && (r.cls === 'all' || e.classId === r.cls));
+  return S.entries.filter((e) => e.ts >= from && e.ts < to && (r.cls === 'all' || e.classId === r.cls) && (!r.pl || (S.cadets[e.gc] && S.cadets[e.gc].pl === r.pl)));
 }
 const punKey = (e) => e.pun || 'none';
 const repMatch = (e, skip) => (skip === 'obs' || !U.rep.obs || e.obs === U.rep.obs) && (skip === 'pun' || !U.rep.pun || punKey(e) === U.rep.pun);
@@ -493,6 +521,11 @@ function viewReports() {
   if (r.cls !== 'all' && !S.classes.some((c) => c.id === r.cls)) r.cls = 'all';
   if (!S.terms.some((t) => t.id === r.term)) r.term = curTerm().id;
   const arch = S.classes.filter((c) => c.archived);
+  const [rf, rt] = repRange();
+  const plSet = new Set(); S.entries.forEach((e) => { const x = S.cadets[e.gc]; if (x && e.ts >= rf && e.ts < rt && (r.cls === 'all' || e.classId === r.cls)) plSet.add(x.pl); });
+  if (r.cls !== 'all') { const c = S.classes.find((y) => y.id === r.cls); if (c) classCadets(c).forEach((x) => plSet.add(x.pl)); }
+  const plList = [...plSet].sort();
+  if (r.pl && !plList.includes(r.pl)) r.pl = '';
   const base = repEntries(), es = base.filter((e) => repMatch(e));
   // each group's counts respect the OTHER group's filter, so choices narrow each other
   const byObs = {}; base.filter((e) => repMatch(e, 'obs')).forEach((e) => { byObs[e.obs] = (byObs[e.obs] || 0) + 1; });
@@ -500,7 +533,8 @@ function viewReports() {
   const max = Math.max(1, ...obsRows.map(([, n]) => n));
   const byPun = {}; base.filter((e) => repMatch(e, 'pun')).forEach((e) => { byPun[punKey(e)] = (byPun[punKey(e)] || 0) + 1; });
   const pmax = Math.max(1, ...Object.values(byPun));
-  const byCadet = {}; es.forEach((e) => { byCadet[e.gc] = (byCadet[e.gc] || 0) + 1; });
+  const byCadet = {}, cadCls = {}; es.forEach((e) => { byCadet[e.gc] = (byCadet[e.gc] || 0) + 1; const k = (cadCls[e.gc] = cadCls[e.gc] || {}); k[e.classId] = (k[e.classId] || 0) + 1; });
+  const clsSplit = (gc) => { const k = cadCls[gc] || {}; return r.cls === 'all' && Object.keys(k).length > 1 ? ' · ' + Object.entries(k).sort((a, b) => b[1] - a[1]).map(([id, n]) => `${clsShort(id)} ${n}`).join(', ') : ''; };
   const ranked = Object.entries(byCadet).sort((a, b) => b[1] - a[1]);
   const top = r.allTop ? ranked : ranked.slice(0, 10);
   const pend = es.filter((e) => e.status === 'pending').length;
@@ -514,7 +548,8 @@ function viewReports() {
     ${r.period === 'term' && S.terms.length > 1 ? `<select id="repTerm" aria-label="Term" style="background:#183026;color:#fff;border:0">${S.terms.slice().reverse().map((t) =>
       `<option value="${t.id}" ${r.term === t.id ? 'selected' : ''}>${esc(t.name)} (from ${esc(fmtD(t.start))})${t === curTerm() ? ' · current' : ''}</option>`).join('')}</select>` : ''}</header>
     <main class="body">
-    <button class="btn pri" data-act="openPlRpt" data-arg="${r.cls}">Share or Save Platoon Report</button>
+    ${plList.length > 1 ? `<div class="chips" style="flex-wrap:wrap"><button class="chip sm ${r.pl ? '' : 'on'}" data-act="repPl" data-arg="">All Platoons</button>${plList.map((k) => `<button class="chip sm ${r.pl === k ? 'on' : ''}" data-act="repPl" data-arg="${esc(k)}">${esc(k)}</button>`).join('')}</div>` : ''}
+    <button class="btn pri" data-act="openPlRpt" data-arg="${r.cls}" data-pl="${esc(r.pl || '')}">Share or Save Platoon Report</button>
     <div class="grid3 tiles"><div class="t"><b>${es.length}</b><span>Observations</span></div><div class="t"><b>${Object.keys(byCadet).length}</b><span>Cadets</span></div>
     <div class="t"><b style="color:${pend ? '#7A4300' : '#1C1C1A'}">${pend}</b><span>Pending</span></div></div>
     ${base.length ? `<span class="label">By observation · tap to filter</span>
@@ -525,7 +560,7 @@ function viewReports() {
     <div class="between"><span class="label">${filt.length ? 'Cadets · ' + esc(filt.join(' + ')) : 'Most observations'}</span>${filt.length ? '<button class="chip sm" data-act="repClear">Clear ✕</button>' : ''}</div>
     <div class="list">${top.map(([gc, n], i) => { const x = S.cadets[gc] || { name: '?', pl: '' };
       return `<button class="crow" style="min-height:56px" data-act="openProfile" data-arg="${gc}"><span style="width:20px;font-weight:700;color:#5B5B55">${i + 1}</span>
-      <span class="grow"><span class="nm">${esc(x.name)}</span><span class="sub">GC ${gc} · ${esc(x.pl)}</span></span><span class="pill ${n >= 4 ? 'p-red' : n >= 2 ? 'p-amb' : 'p-grey'}">${n}${filt.length ? '×' : ' obs'}</span></button>`; }).join('') || '<div class="empty"><span>No cadets for this filter.</span></div>'}</div>
+      <span class="grow"><span class="nm">${esc(x.name)}</span><span class="sub">GC ${gc} · ${esc(x.pl)}${esc(clsSplit(gc))}</span></span><span class="pill ${n >= 4 ? 'p-red' : n >= 2 ? 'p-amb' : 'p-grey'}">${n}${filt.length ? '×' : ' obs'}</span></button>`; }).join('') || '<div class="empty"><span>No cadets for this filter.</span></div>'}</div>
     ${ranked.length > 10 ? `<button class="btn sm" data-act="repAllTop">${r.allTop ? 'Show Top 10' : `Show All ${ranked.length} Cadets`}</button>` : ''}`
     : '<div class="empty"><span>No observations in this period.</span></div>'}
 
@@ -568,13 +603,15 @@ function rptPls(clsId) {
   const set = new Set(); cl.forEach((c) => classCadets(c).forEach((x) => set.add(x.pl)));
   return [...set].sort();
 }
-function rptDefaults(clsId) {
+function rptDefaults(clsId, pl) {
+  // reports for Mil Pl Comds go with every class's records, so start on all classes,
+  // on the platoon of the class it was opened from (busiest platoon first)
   const c = S.classes.find((y) => y.id === clsId) || curClass() || liveClasses()[0];
-  const id = c ? c.id : 'all', t = today();
+  const id = 'all', t = today(), own = c ? new Set(classCadets(c).map((x) => x.pl)) : null;
   // start on the platoon with the most observations this term
   const cnt = {}; S.entries.forEach((e) => { const x = S.cadets[e.gc]; if (x && e.ts >= termTs() && (id === 'all' || e.classId === id)) cnt[x.pl] = (cnt[x.pl] || 0) + 1; });
-  const pls = rptPls(id).sort((a, b) => (cnt[b] || 0) - (cnt[a] || 0) || a.localeCompare(b));
-  return { cls: id, pl: pls[0] || '', period: 'term', month: t.slice(0, 7), from: t.slice(0, 8) + '01', to: t };
+  const pls = rptPls(id).sort((a, b) => (own && own.has(b)) - (own && own.has(a)) || (cnt[b] || 0) - (cnt[a] || 0) || a.localeCompare(b));
+  return { cls: id, pl: pl && pls.includes(pl) ? pl : pls[0] || '', period: 'term', month: t.slice(0, 7), from: t.slice(0, 8) + '01', to: t };
 }
 function rptRange(r) {
   if (r.period === 'month') { const [y, m] = r.month.split('-').map(Number); return [new Date(y, m - 1, 1).getTime(), new Date(y, m, 1).getTime()]; }
@@ -596,12 +633,15 @@ function gcData(r) {
   const sum = {}; es.forEach((e) => { sum[e.obs] = (sum[e.obs] || 0) + 1; });
   const summary = Object.entries(sum).map(([o, n]) => ({ o, n })).sort((a, b) => b.n - a.n || a.o.localeCompare(b.o));
   const c = S.classes.find((y) => y.id === r.cls), cname = c ? `${c.subject} ${c.course} Gp ${c.gp}` : 'All classes';
-  const clsOf = (e) => { const k = S.classes.find((y) => y.id === e.classId); return k ? k.subject : ''; };
   const name = x.name + (x.tag ? ` (${x.tag})` : '');
-  return { single: true, x, es, summary, cname, name, showCls: r.cls === 'all',
-    items: es.map((e) => ({ d: new Date(e.ts).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), dm: fmtDM(e.ts), o: e.obs, c: clsOf(e) })),
+  return { single: true, x, es, summary, cname, name, showCls: r.cls === 'all', byCls: byClass(es),
+    items: es.map((e) => ({ d: new Date(e.ts).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), dm: fmtDM(e.ts), o: e.obs, c: clsShort(e.classId) })),
     short: `GC ${x.gc} ${name}`, title: `OBSERVATIONS – GC ${x.gc} ${name}`.toUpperCase(), period: rptPeriodLabel(r),
     tag: `GC${x.gc}_${c ? c.subject + '_' + c.course : 'AllClasses'}_${r.period === 'month' ? r.month : r.period === 'range' ? r.from + '_to_' + r.to : r.period === 'all' ? 'AllTime' : curTerm().name}`.replace(/[^A-Za-z0-9-]+/g, '_') };
+}
+function byClass(es) {
+  const m = {}; es.forEach((e) => { (m[e.classId] = m[e.classId] || { n: 0, g: new Set() }).n++; m[e.classId].g.add(e.gc); });
+  return Object.entries(m).map(([id, v]) => ({ c: clsShort(id) || 'Removed class', n: v.n, g: v.g.size })).sort((a, b) => b.n - a.n);
 }
 function rptData(r) {
   if (r.gc) return gcData(r);
@@ -612,12 +652,12 @@ function rptData(r) {
   es.forEach((e) => { (sum[e.obs] = sum[e.obs] || { n: 0, g: new Set() }).n++; sum[e.obs].g.add(e.gc); (per[e.gc] = per[e.gc] || []).push(e); });
   const summary = Object.entries(sum).map(([o, v]) => ({ o, n: v.n, g: v.g.size })).sort((a, b) => b.n - a.n || a.o.localeCompare(b.o));
   const rows = Object.entries(per).map(([gc, l]) => { const x = S.cadets[gc];
-    return { gc: +gc, name: x.name + (x.tag ? ` (${x.tag})` : '') + (allPl ? ` · ${x.pl}` : ''), items: l.sort((a, b) => a.ts - b.ts).map((e) => ({ d: fmtDM(e.ts), o: e.obs })) }; })
+    return { gc: +gc, name: x.name + (x.tag ? ` (${x.tag})` : '') + (allPl ? ` · ${x.pl}` : ''), items: l.sort((a, b) => a.ts - b.ts).map((e) => ({ d: fmtDM(e.ts), o: e.obs, c: r.cls === 'all' ? clsShort(e.classId) : '' })) }; })
     .sort((a, b) => b.items.length - a.items.length || a.gc - b.gc);
   const c = S.classes.find((y) => y.id === r.cls);
   const cname = c ? `${c.subject} ${c.course} Gp ${c.gp}` : 'All classes';
   const plName = allPl ? 'All platoons' : r.pl;
-  return { es, summary, rows, plName, cname, short: `${plName} · ${cname}`, title: `OBSERVATIONS – ${plName} · ${cname}`.toUpperCase(), period: rptPeriodLabel(r),
+  return { es, summary, rows, plName, cname, showCls: r.cls === 'all', byCls: byClass(es), short: `${plName} · ${cname}`, title: `OBSERVATIONS – ${plName} · ${cname}`.toUpperCase(), period: rptPeriodLabel(r),
     tag: `${allPl ? 'AllPl' : r.pl}_${c ? c.subject + '_' + c.course + '_Gp' + c.gp : 'AllClasses'}_${r.period === 'month' ? r.month : r.period === 'range' ? r.from + '_to_' + r.to : curTerm().name}`.replace(/[^A-Za-z0-9-]+/g, '_') };
 }
 
@@ -672,16 +712,18 @@ function rptLayout(d) {
   if (d.single) {
     const s1 = [{ t: 'Ser', w: 34 }, { t: 'Observation', w: CW - 114 }, { t: 'Obsns', w: 80, a: 'c' }];
     table('1.  Summary by Observation', s1, d.summary.map((s, i) => ({ cells: [[String(i + 1)], wrap(s.o, F.td, s1[1].w - 12), [String(s.n)]] })));
+    if (d.showCls) table('2.  Summary by Class', s1.map((c, i) => i === 1 ? Object.assign({}, c, { t: 'Class' }) : c), d.byCls.map((s, i) => ({ cells: [[String(i + 1)], wrap(s.c, F.td, s1[1].w - 12), [String(s.n)]] })));
     const s2 = d.showCls ? [{ t: 'Ser', w: 34 }, { t: 'Date', w: 84 }, { t: 'Observation', w: CW - 238 }, { t: 'Class', w: 120 }]
       : [{ t: 'Ser', w: 34 }, { t: 'Date', w: 84 }, { t: 'Observation', w: CW - 118 }];
-    table('2.  Details', s2, d.items.map((it, i) => ({ cells: [[String(i + 1)], [it.d], wrap(it.o, F.td, s2[2].w - 12)].concat(d.showCls ? [wrap(it.c, F.td, 108)] : []) })));
+    table(d.showCls ? '3.  Details' : '2.  Details', s2, d.items.map((it, i) => ({ cells: [[String(i + 1)], [it.d], wrap(it.o, F.td, s2[2].w - 12)].concat(d.showCls ? [wrap(it.c, F.td, 108)] : []) })));
   } else {
   const c1 = [{ t: 'Ser', w: 34 }, { t: 'Observation', w: CW - 184 }, { t: 'Obsns', w: 80, a: 'c' }, { t: 'GCs', w: 70, a: 'c' }];
   table('1.  Summary by Observation', c1, d.summary.map((s, i) => ({ cells: [[String(i + 1)], wrap(s.o, F.td, c1[1].w - 12), [String(s.n)], [String(s.g)]] })));
-  const c2 = [{ t: 'Ser', w: 34 }, { t: 'GC No', w: 52 }, { t: 'Name', w: CW - 360 }, { t: 'Total', w: 44, a: 'c' }, { t: 'Date – Observation', w: 230 }];
-  table('2.  Observations by GC', c2, d.rows.map((r, i) => ({
+  if (d.showCls) table('2.  Summary by Class', c1.map((c, i) => i === 1 ? Object.assign({}, c, { t: 'Class' }) : c), d.byCls.map((s, i) => ({ cells: [[String(i + 1)], wrap(s.c, F.td, c1[1].w - 12), [String(s.n)], [String(s.g)]] })));
+  const c2 = [{ t: 'Ser', w: 34 }, { t: 'GC No', w: 52 }, { t: 'Name', w: CW - 360 }, { t: 'Total', w: 44, a: 'c' }, { t: d.showCls ? 'Date – Observation (Class)' : 'Date – Observation', w: 230 }];
+  table(d.showCls ? '3.  Observations by GC' : '2.  Observations by GC', c2, d.rows.map((r, i) => ({
     bold: [3], contd: [[], [String(r.gc)], ['(contd)'], []],
-    cells: [[String(i + 1)], [String(r.gc)], wrap(r.name, F.td, c2[2].w - 12), [String(r.items.length)], r.items.flatMap((it) => wrap(`${it.d} – ${it.o}`, F.td, c2[4].w - 12))]
+    cells: [[String(i + 1)], [String(r.gc)], wrap(r.name, F.td, c2[2].w - 12), [String(r.items.length)], r.items.flatMap((it) => wrap(`${it.d} – ${it.o}${it.c ? ` (${it.c})` : ''}`, F.td, c2[4].w - 12))]
   })));
   }
   const N = pages.length, gen = `${APP_NAME} · generated ${fmtD(today())}`;
@@ -740,6 +782,7 @@ function rptText(d) {
     const x = d.x, L = [`*OBSERVATIONS – GC ${x.gc}*`, `${d.name}`, `${x.pl} · ${x.course} Gp ${x.gp}${x.appt ? ' · ' + x.appt : ''}`, `${d.cname} · Period: ${d.period}`, `Total: *${d.es.length} obsns*`];
     L.push('', '──────────────', '*SUMMARY*', '');
     d.summary.forEach((s) => L.push(`▪ ${s.o} – *${s.n}*`));
+    if (d.showCls) { L.push('', '*BY CLASS*', ''); d.byCls.forEach((s) => L.push(`▪ ${s.c} – *${s.n}*`)); }
     L.push('', '──────────────', '*DETAILS*', '');
     d.items.forEach((it, i) => L.push(`${i + 1}) ${it.dm} – ${it.o}${d.showCls && it.c ? ` (${it.c})` : ''}`));
     L.push('', `_${APP_NAME}_`);
@@ -749,10 +792,11 @@ function rptText(d) {
   L.push(`*OBSERVATIONS – ${d.plName}*`, d.cname, `Period: ${d.period}`, `Total: *${d.es.length} obsns* · *${d.rows.length} GCs*`);
   L.push('', '──────────────', '*SUMMARY*', '');
   d.summary.forEach((s) => L.push(`▪ ${s.o} – *${s.n}*`));
+  if (d.showCls) { L.push('', '*BY CLASS*', ''); d.byCls.forEach((s) => L.push(`▪ ${s.c} – *${s.n}* (${s.g} GCs)`)); }
   L.push('', '──────────────', '*BY GC*');
   d.rows.forEach((r, i) => {
     L.push('', `*${i + 1}) ${r.gc} · ${r.name}* – ${r.items.length}`);
-    const g = {}; r.items.forEach((it) => { (g[it.o] = g[it.o] || []).push(it.d); });
+    const g = {}; r.items.forEach((it) => { (g[it.o] = g[it.o] || []).push(it.c ? `${it.d} ${it.c}` : it.d); });
     Object.entries(g).sort((a, b) => b[1].length - a[1].length).forEach(([o, ds]) => {
       // same-day repeats as "11 Nov ×3"
       const c = []; ds.forEach((x) => { const last = c[c.length - 1]; if (last && last.d === x) last.n++; else c.push({ d: x, n: 1 }); });
@@ -772,7 +816,8 @@ const RFMT_NOTE = {
 };
 
 function gcRptHead(r) {
-  const x = S.cadets[r.gc], cls = cadetClasses(x);
+  const x = S.cadets[r.gc], ids = new Set(S.entries.filter((e) => e.gc === x.gc).map((e) => e.classId));
+  const cls = S.classes.filter((c) => ids.has(c.id) || inCls(c, x));
   if (r.cls !== 'all' && !cls.some((c) => c.id === r.cls)) r.cls = 'all';
   return `<h2>GC report</h2>
     <div class="card" style="padding:10px 12px"><b>GC ${x.gc} · ${esc(x.name)}</b><br><span class="small">${esc(x.pl)} · ${esc(x.course)} Gp ${esc(x.gp)}</span></div>
@@ -788,13 +833,14 @@ function plRptSheet() {
   const seg = (k, l) => `<button class="${r.period === k ? 'on' : ''}" style="${r.period === k ? '' : 'color:#3F3F3A'}" data-act="rPer" data-arg="${k}">${l}</button>`;
   return `${r.gc ? gcRptHead(r) : `<h2>Platoon report</h2>
     <label class="field"><span>Class</span><select id="rClass">${liveClasses().map((c) => `<option value="${c.id}" ${r.cls === c.id ? 'selected' : ''}>${esc(className(c))}</option>`).join('')}
-      <option value="all" ${r.cls === 'all' ? 'selected' : ''}>All my classes</option></select></label>
+      <option value="all" ${r.cls === 'all' ? 'selected' : ''}>All my classes (each record shows its class)</option></select></label>
     <div class="field"><span>Platoon</span><div class="chips">${pls.length ? pls.map((p) => `<button class="chip ${r.pl === p ? 'on' : ''}" data-act="rPl" data-arg="${esc(p)}">${esc(p)}</button>`).join('')
       + (pls.length > 1 ? `<button class="chip ${allPl ? 'on' : ''}" data-act="rPl" data-arg="*">All Platoons</button>` : '') : '<span class="small">No cadets in this class.</span>'}</div></div>`}
     <div class="field"><span>Period</span><div class="seg" style="background:#EFEDE5">${seg('term', 'Term')}${seg('month', 'Month')}${seg('range', 'Range')}${r.gc ? seg('all', 'All') : ''}</div>
       ${r.period === 'month' ? `<input type="month" id="rMonth" value="${esc(r.month)}">` : ''}
       ${r.period === 'range' ? `<div class="grid2"><label class="field"><span>From</span><input type="date" id="rFrom" value="${esc(r.from)}"></label><label class="field"><span>To</span><input type="date" id="rTo" value="${esc(r.to)}"></label></div>` : ''}
       ${r.period === 'term' ? `<span class="small">${esc(curTerm().name)}, from ${esc(fmtD(curTerm().start))}</span>` : ''}</div>
+    ${!r.gc && r.cls !== 'all' ? '<span class="small">For a Pl Comd, choose “All my classes” so every class\'s records are included.</span>' : ''}
     <div class="${ok ? 'hint ok' : 'warn'}" style="flex-direction:column;align-items:flex-start;gap:2px"><b>${!ok ? 'No observations for this selection' : r.gc ? `${d.es.length} observation${d.es.length > 1 ? 's' : ''}` : `${d.rows.length} GC${d.rows.length > 1 ? 's' : ''} with observations · ${d.es.length} observation${d.es.length > 1 ? 's' : ''}`}</b>
       <span class="small" style="color:inherit">${r.gc ? 'Observations with dates · no punishments (Excel has full details)' : 'Only GCs with observations are included · no punishments'}</span></div>
     <span class="label">Format</span>
@@ -1285,6 +1331,7 @@ async function applyImport() {
   if (inactive) p.missing.forEach((gc) => { if (S.cadets[gc]) S.cadets[gc].active = false; });
   const impCls = S.classes.find((c) => c.id === p.classId);
   let limMsg = '';
+  if (impCls && p.rows.length && impCls.excl) { const f = new Set(p.rows.map((x) => x.gc)); impCls.excl = impCls.excl.filter((g) => !f.has(g)); }
   if (impCls && p.rows.length) {
     const fp = [...new Set(p.rows.map((x) => x.pl))].sort();
     if (plLimited(impCls)) impCls.pls = [...new Set([...impCls.pls, ...fp])].sort();
@@ -1379,7 +1426,7 @@ const A = {
   },
   histObs(o) { U.histObs = o && o !== U.histObs ? o : null; render(); },
   histScope(k) { U.histAll = k === 'all'; render(); },
-  openProfile(gc) { U.histObs = null; U.histAll = false; U.profileFrom = U.view === 'profile' ? U.profileFrom : U.view; U.profile = +gc; U.view = 'profile'; U.cadet = null; pushNav(); render(); window.scrollTo(0, 0); },
+  openProfile(gc) { U.histObs = null; U.histCls = null; U.histAll = false; U.profileFrom = U.view === 'profile' ? U.profileFrom : U.view; U.profile = +gc; U.view = 'profile'; U.cadet = null; pushNav(); render(); window.scrollTo(0, 0); },
   editEntry(id) { U.sheet = { type: 'edit', id }; pushNav(); render(); },
   async saveEdit(id) {
     const e = S.entries.find((y) => y.id === id), prevPun = e.pun, prevStatus = e.status;
@@ -1449,6 +1496,7 @@ const A = {
     if (!old && S.cadets[gc]) { uiAlert(`GC ${gc} already exists: ${S.cadets[gc].name} (${S.cadets[gc].course}). Edit that cadet instead.`); return; }
     const active = old ? $('#cActive').checked : true;
     S.cadets[gc] = Object.assign({}, old || {}, { gc, name, tag, pl, appt, course, gp, active });
+    if (cls && cls.excl) cls.excl = cls.excl.filter((g) => g !== gc);
     if (cls && plLimited(cls) && sameGroup(cls, S.cadets[gc]) && !cls.pls.includes(pl)) cls.pls = [...cls.pls, pl].sort();
     tidyComds();
     await save();
@@ -1469,6 +1517,20 @@ const A = {
     c.pls = cur.length === all.length ? [] : cur.sort();
     await save(); render();
   },
+  async clsLeave() {
+    const c = S.classes.find((y) => y.id === U.classId), n = U.clsSel.size;
+    c.excl = [...new Set([...(c.excl || []), ...U.clsSel])];
+    await save(); U.clsSel = null;
+    showToast(`${n} cadet${n > 1 ? 's' : ''} left out`, 'Only from this class', null); render();
+  },
+  async clsRestore(gc) {
+    const c = S.classes.find((y) => y.id === U.classId);
+    c.excl = (c.excl || []).filter((g) => g !== +gc);
+    if (plLimited(c) && S.cadets[gc] && !c.pls.includes(S.cadets[gc].pl)) c.pls = [...c.pls, S.cadets[gc].pl].sort();
+    await save(); render();
+  },
+  histCls(id) { U.histCls = id && id !== U.histCls ? id : null; U.histObs = null; render(); },
+  repPl(k) { U.rep.pl = k || ''; U.rep.allTop = false; render(); },
   clsSelect() { U.clsSel = new Set(); render(); },
   clsCancel() { U.clsSel = null; render(); },
   clsToggle(gc) { gc = +gc; U.clsSel.has(gc) ? U.clsSel.delete(gc) : U.clsSel.add(gc); render(); },
@@ -1522,7 +1584,7 @@ const A = {
     installEvt = null; render();
     if (r && r.outcome === 'dismissed') showToast('Not installed', 'Settings → Install, any time', null);
   },
-  openPlRpt(id) { U.sheet = { type: 'plRpt', r: rptDefaults(id) }; pushNav(); render(); },
+  openPlRpt(id, el) { U.sheet = { type: 'plRpt', r: rptDefaults(id, el && el.dataset ? el.dataset.pl : '') }; pushNav(); render(); },
   openGcRpt(gc) { const t = today(); U.sheet = { type: 'plRpt', r: { gc: +gc, cls: 'all', period: 'term', month: t.slice(0, 7), from: t.slice(0, 8) + '01', to: t } }; pushNav(); render(); },
   rPl(p) { U.sheet.r.pl = p; U.sheet.prev = null; render(); },
   rPer(k) { U.sheet.r.period = k; U.sheet.prev = null; render(); },
