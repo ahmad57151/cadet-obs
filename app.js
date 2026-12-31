@@ -2,7 +2,7 @@
 /* GC's Obsn - PMA (cadet observations)
    All data stays on this device (IndexedDB). No network calls except loading the app itself. */
 
-const APP_VERSION = '0.7.7';
+const APP_VERSION = '0.7.8';
 const APP_NAME = "GC's Obsn - PMA";
 const FILE_TAG = 'GCs_Obsn_PMA';
 const CREDIT = 'Developed by Maj Ahmad Mujtaba, AEC (Cptr Sc)';
@@ -105,8 +105,13 @@ const curClass = () => liveClasses().find((c) => c.id === S.settings.currentClas
 const curTerm = () => S.terms[S.terms.length - 1];
 const termOf = (c) => S.terms.find((t) => t.id === c.termId);
 const className = (c) => c ? `${c.subject} · ${c.course} · Gp ${c.gp}` : '';
+// A class holds its course + group; if c.pls is set, only those platoons.
+const sameGroup = (c, x) => x.course === c.course && x.gp === c.gp;
+const plLimited = (c) => Array.isArray(c.pls) && c.pls.length > 0;
+const inCls = (c, x) => sameGroup(c, x) && (!plLimited(c) || c.pls.includes(x.pl));
+const groupPls = (c) => [...new Set(Object.values(S.cadets).filter((x) => x.active && sameGroup(c, x)).map((x) => x.pl))].sort();
 const classCadets = (c) => !c ? [] : Object.values(S.cadets)
-  .filter((x) => x.active && x.course === c.course && x.gp === c.gp)
+  .filter((x) => x.active && inCls(c, x))
   .sort((a, b) => a.pl.localeCompare(b.pl) || a.gc - b.gc);
 const termEntries = (gc) => S.entries.filter((e) => e.gc === gc && e.ts >= termTs());
 const countPill = (n) => n === 0 ? '<span class="pill p-ok">Clear</span>' : `<span class="pill ${n >= 4 ? 'p-red' : 'p-amb'}">${n} obs</span>`;
@@ -386,7 +391,7 @@ function waLink(phone, text) {
 
 function classListRows(c) {
   const q = (U.cq || '').trim().toLowerCase(), sel = U.clsSel;
-  const rows = Object.values(S.cadets).filter((x) => x.course === c.course && x.gp === c.gp && (x.active ? true : U.showRemoved && !sel) &&
+  const rows = Object.values(S.cadets).filter((x) => inCls(c, x) && (x.active ? true : U.showRemoved && !sel) &&
     (!q || String(x.gc).includes(q) || x.name.toLowerCase().includes(q) || x.pl.toLowerCase().includes(q)))
     .sort((a, b) => (b.active - a.active) || a.pl.localeCompare(b.pl) || a.gc - b.gc);
   return rows.length ? rows.map((x) => `<button class="crow ${sel && sel.has(x.gc) ? 'sel' : ''}" style="min-height:54px;${x.active ? '' : 'opacity:.55'}" data-act="${sel ? 'clsToggle' : 'editCadet'}" data-arg="${x.gc}">
@@ -399,11 +404,12 @@ function classListRows(c) {
 function viewClass() {
   const c = S.classes.find((y) => y.id === U.classId);
   if (!c) { U.view = 'settings'; return viewSettings(); }
-  const act = Object.values(S.cadets).filter((x) => x.active && x.course === c.course && x.gp === c.gp);
+  const act = Object.values(S.cadets).filter((x) => x.active && inCls(c, x));
   const pls = {}; act.forEach((x) => { pls[x.pl] = (pls[x.pl] || 0) + 1; });
-  const shared = S.classes.filter((y) => y.id !== c.id && y.course === c.course && y.gp === c.gp);
+  const gpl = groupPls(c), lim = plLimited(c);
+  const shared = S.classes.filter((y) => y.id !== c.id && !y.archived && sameGroup(c, y) && act.some((x) => inCls(y, x)));
   const isCur = c.id === S.settings.currentClass;
-  const removed = Object.values(S.cadets).filter((x) => !x.active && x.course === c.course && x.gp === c.gp).length;
+  const removed = Object.values(S.cadets).filter((x) => !x.active && inCls(c, x)).length;
   return `<header class="hdr"><div class="row" style="justify-content:flex-start"><button class="back" data-act="back" aria-label="Back">${ICON.back}</button>
     <span class="grow"><span class="kicker">Class</span><span style="font-size:19px;font-weight:700">${esc(className(c))}</span></span></div></header>
     <main class="body">
@@ -411,8 +417,14 @@ function viewClass() {
       <b style="font-size:15px">${act.length} cadet${act.length === 1 ? '' : 's'}${Object.keys(pls).length ? ' · ' + Object.entries(pls).sort().map(([k, v]) => `${esc(k)} (${v})`).join(', ') : ''}</b>
       <div class="grid2"><button class="btn pri sm" data-act="pickFile" data-arg="${c.id}">Import List</button><button class="btn sm" data-act="newCadet">Add Cadet</button></div>
       <span class="small">Excel/CSV with columns GC No, Name, Pl (Appt optional). If the file also has Course and Gp, only rows for ${esc(c.course)} Gp ${esc(c.gp)} are taken. Importing again updates the list — nothing recorded is lost.</span>
-      ${shared.length ? `<span class="small">Same cadets as: ${shared.map((y) => esc(className(y))).join(', ')}</span>` : ''}
+      ${shared.length ? `<span class="small">Some or all cadets also in: ${shared.map((y) => esc(className(y))).join(', ')}</span>` : ''}
     </div>
+    ${gpl.length > 1 || lim ? `<div class="card" style="padding:14px;display:flex;flex-direction:column;gap:8px">
+      <b style="font-size:15px">Platoons in This Class</b>
+      <div class="chips" style="flex-wrap:wrap">${[...new Set([...gpl, ...(lim ? c.pls : [])])].sort().map((k) => { const on = !lim || c.pls.includes(k);
+        return `<button class="chip ${on ? 'on' : ''}" data-act="clsPl" data-arg="${esc(k)}">${on ? '✓ ' : ''}${esc(k)}</button>`; }).join('')}</div>
+      <span class="small">${lim ? `Only ${esc(c.pls.join(', '))} ${c.pls.length > 1 ? 'are' : 'is'} shown in this class. Tap a platoon to add or remove it.` : `All platoons of ${esc(c.course)} Gp ${esc(c.gp)} are shown. Tap a platoon to leave it out of this class.`}</span>
+    </div>` : ''}
     ${isCur ? '' : `<button class="btn" data-act="useClass" data-arg="${c.id}">Use This Class for Recording</button>`}
     <button class="btn" data-act="openPlRpt" data-arg="${c.id}">Share or Save Platoon Report</button>
     <div class="between"><span class="label">Cadets</span>
@@ -577,7 +589,7 @@ function rptPeriodLabel(r) {
   return `${curTerm().name} (from ${fmtD(curTerm().start)})`;
 }
 // classes a cadet belongs to (same course + group), including old ones
-const cadetClasses = (x) => S.classes.filter((c) => c.course === x.course && c.gp === x.gp);
+const cadetClasses = (x) => S.classes.filter((c) => inCls(c, x));
 function gcData(r) {
   const [from, to] = rptRange(r), x = S.cadets[r.gc];
   const es = S.entries.filter((e) => e.gc === r.gc && e.ts >= from && e.ts < to && (r.cls === 'all' || e.classId === r.cls)).sort((a, b) => a.ts - b.ts);
@@ -974,7 +986,7 @@ function sheetHtml() {
 function classHint(f) {
   const found = Object.values(S.cadets).filter((x) => x.active && x.course === f.course && x.gp === f.gp);
   const pls = [...new Set(found.map((x) => x.pl))].join(', ');
-  return f.course ? (found.length ? `${found.length} cadets already in the app for ${esc(f.course)} Gp ${esc(f.gp)} (${esc(pls)}) — they will be in this class.`
+  return f.course ? (found.length ? `${found.length} cadets already in the app for ${esc(f.course)} Gp ${esc(f.gp)} (${esc(pls)}) — they will be in this class. If this class has only some of these platoons, import its list or choose its platoons on the class screen.`
     : 'Next you will import or add the cadets of this class.') : 'Type the course, e.g. 158 L/C.';
 }
 
@@ -1247,7 +1259,9 @@ function buildPreview(wb, file, cls) {
     else same++;
   });
   const inFile = new Set(rows.map((x) => x.gc));
-  const missing = rows.length ? Object.values(S.cadets).filter((c) => c.active && c.course === cls.course && c.gp === cls.gp && !inFile.has(c.gc)).map((c) => c.gc) : [];
+  // "not in file": only the platoons this class holds (or, if it holds all, the platoons in the file)
+  const filePls = new Set(rows.map((x) => x.pl));
+  const missing = rows.length ? Object.values(S.cadets).filter((c) => c.active && inCls(cls, c) && (plLimited(cls) || filePls.has(c.pl)) && !inFile.has(c.gc)).map((c) => c.gc) : [];
   if (!rows.length && !errors.length && !warnings.length) errors.push('No cadet rows found.');
   return { file, classId: cls.id, rows, comds, errors, warnings, add, upd, same, moved, missing };
 }
@@ -1270,6 +1284,14 @@ async function applyImport() {
   p.rows.forEach((x) => { S.cadets[x.gc] = Object.assign({}, S.cadets[x.gc] || {}, x, { active: true }); });
   if (inactive) p.missing.forEach((gc) => { if (S.cadets[gc]) S.cadets[gc].active = false; });
   const impCls = S.classes.find((c) => c.id === p.classId);
+  let limMsg = '';
+  if (impCls && p.rows.length) {
+    const fp = [...new Set(p.rows.map((x) => x.pl))].sort();
+    if (plLimited(impCls)) impCls.pls = [...new Set([...impCls.pls, ...fp])].sort();
+    else if (!S.entries.some((e) => e.classId === impCls.id) && groupPls(impCls).some((k) => !fp.includes(k))) {
+      impCls.pls = fp; limMsg = `This class shows only ${fp.join(', ')}`; // new class sharing a group with another class
+    }
+  }
   p.comds.forEach((m) => {
     if (m.role === 'Pl Comd' && !m.course) m.course = plCourseFor(m.key, impCls && impCls.course);
     let i = S.comds.findIndex((y) => y.role === m.role && y.key === m.key && (y.course || '') === (m.course || ''));
@@ -1280,7 +1302,7 @@ async function applyImport() {
   S.lastImport = { file: p.file, ts: Date.now() };
   await save();
   U.sheet = null; U.preview = null; silentBack();
-  showToast(`Imported ${p.rows.length} cadets`, p.comds.length ? `${p.comds.length} Comds saved` : 'Class list updated', null);
+  showToast(`Imported ${p.rows.length} cadets`, limMsg || (p.comds.length ? `${p.comds.length} Comds saved` : 'Class list updated'), null);
 }
 
 /* ---------- actions ---------- */
@@ -1427,6 +1449,7 @@ const A = {
     if (!old && S.cadets[gc]) { uiAlert(`GC ${gc} already exists: ${S.cadets[gc].name} (${S.cadets[gc].course}). Edit that cadet instead.`); return; }
     const active = old ? $('#cActive').checked : true;
     S.cadets[gc] = Object.assign({}, old || {}, { gc, name, tag, pl, appt, course, gp, active });
+    if (cls && plLimited(cls) && sameGroup(cls, S.cadets[gc]) && !cls.pls.includes(pl)) cls.pls = [...cls.pls, pl].sort();
     tidyComds();
     await save();
     if (more === 'more') {
@@ -1437,19 +1460,28 @@ const A = {
     if (U.sheet.back) { U.sheet = U.sheet.back; render(); } else { U.sheet = null; silentBack(); }
     if (U.view === 'class') render();
   },
+  async clsPl(k) {
+    const c = S.classes.find((y) => y.id === U.classId);
+    const all = [...new Set([...groupPls(c), ...(plLimited(c) ? c.pls : [])])].sort();
+    let cur = plLimited(c) ? c.pls.slice() : all.slice();
+    if (cur.includes(k)) { if (cur.length === 1) { uiAlert('A class needs at least one platoon.'); return; } cur = cur.filter((v) => v !== k); }
+    else cur.push(k);
+    c.pls = cur.length === all.length ? [] : cur.sort();
+    await save(); render();
+  },
   clsSelect() { U.clsSel = new Set(); render(); },
   clsCancel() { U.clsSel = null; render(); },
   clsToggle(gc) { gc = +gc; U.clsSel.has(gc) ? U.clsSel.delete(gc) : U.clsSel.add(gc); render(); },
   clsAll() {
     const c = S.classes.find((y) => y.id === U.classId);
-    const act = Object.values(S.cadets).filter((x) => x.active && x.course === c.course && x.gp === c.gp);
+    const act = Object.values(S.cadets).filter((x) => x.active && inCls(c, x));
     U.clsSel = U.clsSel.size === act.length ? new Set() : new Set(act.map((x) => x.gc)); render();
   },
   toggleRemoved() { U.showRemoved = !U.showRemoved; render(); },
   async clsRemove() {
     const c = S.classes.find((y) => y.id === U.classId), n = U.clsSel.size;
-    const shared = liveClasses().filter((y) => y.id !== c.id && y.course === c.course && y.gp === c.gp);
-    const msg = `${n} cadet${n > 1 ? 's' : ''} will be removed from ${className(c)}.${shared.length ? `\nThey are also removed from ${shared.map(className).join(', ')} (same course and group).` : ''}\n\nThe class stays. Records already made are kept. Import the list again or add cadets to fill the class.`;
+    const shared = liveClasses().filter((y) => y.id !== c.id && [...U.clsSel].some((gc) => S.cadets[gc] && inCls(y, S.cadets[gc])));
+    const msg = `${n} cadet${n > 1 ? 's' : ''} will be removed from ${className(c)}.${shared.length ? `\nThey are also removed from ${shared.map(className).join(', ')} (same cadets).` : ''}\n\nThe class stays. Records already made are kept. Import the list again or add cadets to fill the class.`;
     if (!(await uiConfirm(msg, { title: 'Remove cadets?', ok: 'Remove', danger: true }))) return;
     let deleted = 0;
     U.clsSel.forEach((gc) => {
